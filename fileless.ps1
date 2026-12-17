@@ -1,4 +1,4 @@
-Write-Host "==============================================" -ForegroundColor Cyan
+﻿Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host "     Fileless tool, By Loyal                  " -ForegroundColor Cyan
 Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host ""
@@ -26,11 +26,7 @@ foreach ($ev in $PsEvents) {
     if ($text.Length -lt 5) { continue }
     if ($text -eq '$global:?') { continue }
     $preview = if ($text.Length -gt 300) { $text.Substring(0, 300) + "..." } else { $text }
-    $AllCmds += [PSCustomObject]@{
-        Date    = $ev.TimeCreated
-        Source  = "PowerShell"
-        Command = $preview
-    }
+    $AllCmds += [PSCustomObject]@{ Date = $ev.TimeCreated; Source = "PowerShell"; Command = $preview }
 }
 
 $CmdEvents = Get-WinEvent -FilterHashtable @{
@@ -99,7 +95,7 @@ $Whitelist = @(
     '$script:ClassName', 'ParameterSetName', 'FetchContent',
     'bootstrap-vcpkg', 'VCPKG_ROOT', 'ModuleDefinition', 'CimCmdlets',
     'Microsoft.PowerShell', 'WindowsPowerShell\Modules',
-    'Program Files\Microsoft', 'spdlog', 'imgui', 'antigravity'
+    'Program Files\Microsoft', 'spdlog', 'imgui'
 )
 
 $SuspiciousCount = 0
@@ -124,8 +120,7 @@ foreach ($cmd in $AllCmds) {
     $Seen[$hashKey] = $true
     $SuspiciousCount++
     $dateStr = $cmd.Date.ToString("yyyy-MM-dd HH:mm:ss")
-    $source  = $cmd.Source
-    $header = "`n[#] Suspicious Command $SuspiciousCount - $dateStr [$source]"
+    $header = "`n[#] Suspicious Command $SuspiciousCount - $dateStr [$($cmd.Source)]"
     Write-Host $header -ForegroundColor Red
     Add-Content -Path $reportPath -Value $header
     $preview = if ($text.Length -gt 300) { $text.Substring(0, 300) + "..." } else { $text }
@@ -178,6 +173,10 @@ public class MemAPI {
     [DllImport("kernel32.dll")] public static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, byte[] lpBuffer, int nSize, out int lpNumberOfBytesRead);
     [DllImport("psapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern uint GetMappedFileNameW(IntPtr hProcess, IntPtr lpv, StringBuilder lpFilename, uint nSize);
+    [DllImport("psapi.dll", SetLastError = true)]
+    public static extern bool EnumProcessModules(IntPtr hProcess, IntPtr[] lphModule, uint cb, out uint lpcbNeeded);
+    [DllImport("psapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern uint GetModuleFileNameExW(IntPtr hProcess, IntPtr hModule, StringBuilder lpFilename, uint nSize);
 }
 "@ -ErrorAction SilentlyContinue
 
@@ -189,13 +188,34 @@ public class MemAPI {
     $PAGE_EXECUTE_READ      = 0x20
     $PAGE_EXECUTE_READWRITE = 0x40
     $PAGE_EXECUTE_WRITECOPY = 0x80
+    $execProtections        = @($PAGE_EXECUTE, $PAGE_EXECUTE_READ, $PAGE_EXECUTE_READWRITE, $PAGE_EXECUTE_WRITECOPY)
 
-    $execProtections = @($PAGE_EXECUTE, $PAGE_EXECUTE_READ, $PAGE_EXECUTE_READWRITE, $PAGE_EXECUTE_WRITECOPY)
+    $JITModulePatterns = @('clr', 'coreclr', 'mscorwks', 'v8', 'chakra', 'jvm', 'luajit', 'lua51', 'javascriptcore', 'jscript', 'jit')
+
+    function Test-ProcessHasJIT {
+        param([IntPtr]$hProcess)
+        $needed = 0
+        [MemAPI]::EnumProcessModules($hProcess, $null, 0, [ref]$needed) | Out-Null
+        if ($needed -eq 0) { return $false }
+        $count   = $needed / [IntPtr]::Size
+        $modules = New-Object IntPtr[] $count
+        if (-not [MemAPI]::EnumProcessModules($hProcess, $modules, $needed, [ref]$needed)) { return $false }
+        $sb = New-Object System.Text.StringBuilder 512
+        foreach ($mod in $modules) {
+            if ($mod -eq [IntPtr]::Zero) { continue }
+            [MemAPI]::GetModuleFileNameExW($hProcess, $mod, $sb, 512) | Out-Null
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($sb.ToString()).ToLower()
+            foreach ($pat in $JITModulePatterns) {
+                if ($name -match $pat) { return $true }
+            }
+        }
+        return $false
+    }
 
     $selfPid   = $PID
     $processes = Get-Process | Where-Object { $_.Id -ne $selfPid -and $_.Id -ne 0 -and $_.Id -ne 4 }
 
-    Write-Host "[*] Scanning $($processes.Count) processes for anonymous executable memory..." -ForegroundColor Yellow
+    Write-Host "[*] Scanning $($processes.Count) processes..." -ForegroundColor Yellow
     "" | Add-Content -Path $reportPath
     "[RAM MEMORY SCAN]" | Add-Content -Path $reportPath
     "------------------" | Add-Content -Path $reportPath
@@ -206,6 +226,7 @@ public class MemAPI {
         $hProcess = [MemAPI]::OpenProcess($PROCESS_VM_READ -bor $PROCESS_QUERY_INFO, $false, $proc.Id)
         if ($hProcess -eq [IntPtr]::Zero) { continue }
 
+        $hasJIT  = Test-ProcessHasJIT -hProcess $hProcess
         $address = [IntPtr]::Zero
         $mbi     = New-Object MemAPI+MEMORY_BASIC_INFORMATION
         $mbiSize = [Runtime.InteropServices.Marshal]::SizeOf($mbi)
@@ -248,7 +269,7 @@ public class MemAPI {
                     }
 
                     $isConfirmedPE   = $hasMZ -and $hasPE
-                    $isSuspiciousRWX = $isRWX -and ($sizeBytes -ge 65536)
+                    $isSuspiciousRWX = $isRWX -and ($sizeBytes -ge 65536) -and (-not $hasJIT)
 
                     if ($isConfirmedPE -or $isSuspiciousRWX) {
                         $findingsCount++
@@ -264,7 +285,7 @@ public class MemAPI {
                         $finding = if ($isConfirmedPE) {
                             "PE INJECTION CONFIRMED (MZ + PE signature in anonymous private memory)"
                         } else {
-                            "Large anonymous RWX region (>= 64 KB, not file-backed)"
+                            "Anonymous RWX region in non-JIT process (possible shellcode)"
                         }
                         $line = "[!] $finding`n    Process : $($proc.ProcessName) (PID $($proc.Id))`n    Address : $addrHex`n    Size    : $sizeKB KB`n    Protect : $protName"
                         Write-Host $line -ForegroundColor Red
@@ -285,8 +306,8 @@ public class MemAPI {
     }
 
     if ($findingsCount -eq 0) {
-        Write-Host "[+] Memory scan complete. No PE injection or suspicious anonymous RWX detected." -ForegroundColor Green
-        Add-Content -Path $reportPath -Value "[+] Memory scan complete. No PE injection or suspicious anonymous RWX detected."
+        Write-Host "[+] Memory scan complete. No PE injection or suspicious shellcode detected." -ForegroundColor Green
+        Add-Content -Path $reportPath -Value "[+] Memory scan complete. No PE injection or suspicious shellcode detected."
     } else {
         Write-Host "`n[!] $findingsCount finding(s). See report for details." -ForegroundColor Red
         Add-Content -Path $reportPath -Value "[!] $findingsCount finding(s)."

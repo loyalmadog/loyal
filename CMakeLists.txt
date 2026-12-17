@@ -5,9 +5,7 @@ project(loyal VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-
 include(FetchContent)
-
 
 FetchContent_Declare(
     spdlog
@@ -16,14 +14,12 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(spdlog)
 
-
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG        v1.90
 )
 FetchContent_MakeAvailable(imgui)
-
 
 set(IMGUI_DIR ${imgui_SOURCE_DIR})
 add_library(imgui_lib STATIC
@@ -38,14 +34,11 @@ add_library(imgui_lib STATIC
 target_include_directories(imgui_lib PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_link_libraries(imgui_lib PUBLIC d3d11 d3dcompiler dwmapi)
 
-
 file(GLOB_RECURSE SOURCES "src/*.cpp")
 
 add_executable(loyal WIN32 ${SOURCES})
 
-
 target_include_directories(loyal PRIVATE src)
-
 
 target_link_libraries(loyal PRIVATE 
     imgui_lib 
@@ -57,8 +50,10 @@ target_link_libraries(loyal PRIVATE
     wevtapi 
     shlwapi
     setupapi
+    bcrypt
+    ole32
+    comdlg32
 )
-
 
 if (MSVC)
     set_target_properties(loyal PROPERTIES 
@@ -66,29 +61,20 @@ if (MSVC)
     )
 endif()
 
-
 add_custom_command(TARGET loyal POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/src/fonts"
         "$<TARGET_FILE_DIR:loyal>/fonts"
-    COMMENT "Copie des polices dans le dossier de sortie..."
 )
 
 add_custom_command(TARGET loyal POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/fileless.ps1"
         "$<TARGET_FILE_DIR:loyal>/fileless.ps1"
-    COMMENT "Copie de fileless.ps1 dans le dossier de sortie..."
 )
 
 add_custom_command(TARGET loyal POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/usn_check.ps1"
         "$<TARGET_FILE_DIR:loyal>/usn_check.ps1"
-    COMMENT "Copie de usn_check.ps1 dans le dossier de sortie..."
 )
-
-
-
-
-

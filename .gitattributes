@@ -1,6 +1,5 @@
-
 *.h linguist-language=cpp
 
-
 src/font_inter.h linguist-vendored
+src/font_inter_semibold.h linguist-vendored
 src/scripts_embedded.h linguist-vendored
